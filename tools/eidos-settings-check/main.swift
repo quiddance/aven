@@ -1573,9 +1573,41 @@ private func checkSetupNavigation(_ style: DesktopSetupBlocking.Style) throws ->
     return true
 }
 
+private func checkSetupSearchPage(_ style: DesktopSetupBlocking.Style) throws -> Bool {
+    typealias Setup = DesktopSetupBlocking
+    let scope = Setup.Scope(window: UUID(), opening: UUID(), style: style, profiles: [UUID()])
+    let page = DesktopSetupPage(scope: scope, page: .search)
+    defer { page.retire() }
+    var source = Setup.Source(
+        scope: scope, revision: 1, admitted: true,
+        page: style == .mac ? .mac(.search) : .windows(.search, available: true), draft: .init())
+    source.draft.searchEngine = .duckDuckGo
+    try send(Data(scope.window.uuidString.utf8))
+    try send(Data(page.bodySession.uuidString.utf8))
+    try send(Data(page.navigationSession.uuidString.utf8))
+    guard let initial = page.present(source) else { return false }
+    try send(initial.body)
+    try send(initial.navigation)
+    guard let choice = event(scope.window, page.bodySession, 1, "setupSearch|2"),
+        case .search(let engine) = page.resolve(choice, current: source), engine == .bing,
+        readLine() == "applied"
+    else { return false }
+    source.draft.searchEngine = engine
+    source.revision += 1
+    guard let refreshed = page.present(source) else { return false }
+    try send(refreshed.body)
+    try send(refreshed.navigation)
+    guard let save = event(scope.window, page.navigationSession, 2, "setupNavigation|save"),
+        case .navigation(.save) = page.resolve(save, current: source),
+        readLine() == "applied"
+    else { return false }
+    return true
+}
+
 exit(
     (try? mac() && windows() && checkTabActions(windows: false) && checkTabActions(windows: true)
         && checkSetup(.mac) && checkSetup(.windows) && checkSetupDefault(.mac) && checkSetupDefault(.windows)
         && checkSetupSearch(.mac) && checkSetupSearch(.windows)
-        && checkSetupNavigation(.mac) && checkSetupNavigation(.windows)) == true
+        && checkSetupNavigation(.mac) && checkSetupNavigation(.windows)
+        && checkSetupSearchPage(.mac) && checkSetupSearchPage(.windows)) == true
         ? 0 : 1)

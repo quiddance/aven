@@ -1854,6 +1854,59 @@ fn setup_navigation() {
     }
 }
 
+fn setup_search_page(windows: bool) {
+    use aven_settings_view::setup::{Page, SetupPage};
+    owned::with_app(
+        || {
+            let mut ui = Ui::new("Getting Started", "space.aven.synthetic", 460., 400.);
+            let page = SetupPage::mount(
+                &mut ui,
+                &line(),
+                &line(),
+                &line(),
+                Page::Search,
+                eidos::signal(408.),
+                eidos::signal(460.),
+                emit,
+            )
+            .unwrap();
+            ui.on_snapshot(|_| Ok(()));
+            (ui, page)
+        },
+        |ui, mut page| {
+            for (index, selected) in [0, 2].into_iter().enumerate() {
+                assert!(page.apply(
+                    index as u64 + 1,
+                    Some(line().as_bytes()),
+                    Some(line().as_bytes())
+                ));
+                let bing = setup_search::verify(ui, windows, selected);
+                let nodes = ui.inspect();
+                let save = nodes
+                    .iter()
+                    .find(|n| n.label == "Save and Continue")
+                    .unwrap()
+                    .id;
+                let google = nodes
+                    .iter()
+                    .find(|n| n.kind == 20 && n.text.starts_with("Google "))
+                    .unwrap()
+                    .id;
+                let (first, queued) = if index == 0 {
+                    (bing, save)
+                } else {
+                    (save, google)
+                };
+                assert!(click(ui, first));
+                let _ = click(ui, queued);
+                emit(b"applied");
+            }
+            assert!(!page.apply(3, None, None));
+            assert!(!ui.inspect().iter().any(|n| matches!(n.kind, 15 | 20)));
+        },
+    );
+}
+
 fn main() {
     mac();
     windows();
@@ -1869,4 +1922,6 @@ fn main() {
     setup_engine(true);
     setup_navigation();
     setup_navigation();
+    setup_search_page(false);
+    setup_search_page(true);
 }
