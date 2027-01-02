@@ -169,3 +169,30 @@ fifteen proposals per host on a background tab. Tests include stale
 openings, missing or changed Windows tickets, both mute labels, both
 Pin orders, mixed styles and aggregate size limits. Native execution,
 focus, status feedback and exact visual placement remain unverified.
+
+## Inline tab title · QUI-812
+
+On 2 January 2027 UTC we checked the ordinary row against Aven main
+`72b07eaf`. TabSidebar.swift and InlineTitle in TabDrag.swift submit on
+Return, focus loss and disappearance while still editing. SidebarSpaces.h
+handles Enter, Escape, composition, focus changes and a failed Windows
+save. WorkspaceCommands.renameTab validates the name in AvenCore.
+
+DesktopTabMenu hands its validated target to DesktopTabRename once.
+The shared sidebar-view/src/rename.rs field starts with the displayed
+title. Committed edits update a scoped draft. Only the current session
+and revision can propose a save. Validation runs on a copy of the
+workspace. The Windows failure frame keeps the raw draft and field,
+and asks the user to press Enter to retry. An earlier loss of focus
+cannot resubmit a failed save. A fresh opening gets a distinct field
+even if the same session string returns within a batch.
+
+DesktopTabRenameTests.swift and tests/support/rename.rs exercise stale
+callbacks, composition, cancellation, focus guards, invalid drafts and
+retry. The sidebar exchange at `10a9ab57` opens Rename from the row,
+submits a padded Unicode title and exercises the Windows failure and
+retry with the same neighboring control. These are synthetic checks.
+Cancel and blur use explicit guarded calls pending Eidos event support.
+Native focus and selection, Mac disappearance, keyboard and IME routing,
+assistive feedback, persistence, motion and rendered comparisons remain
+open. The shipping sidebar still uses its original editor.
