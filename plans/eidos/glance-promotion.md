@@ -52,3 +52,30 @@ to the [Swift fixture](../../tools/eidos-settings-check/main.swift).
 The fixture checked the expected Space identities, rejected replay and
 verified the workspace stayed unchanged. No browser, page transfer or
 user profile was involved.
+
+## Shared header · QUI-796
+
+At Aven `ebcc6f9d` on 2 January 2027 UTC, using the same first-party
+inputs above, the [header](../../platforms/desktop/settings-view/src/glance/header.rs)
+combines a passive profile label, the existing address control and the
+destination buttons. The [owner](../../core/Sources/AvenCoreDesktopBridge/DesktopGlanceHeader.swift)
+supplies the display label without transmitting the page path. A click
+consumes the opening across all three actions. Editing requires current
+authorization. A permission prompt invalidates the opening.
+
+Forward the owner's entire frame unchanged. The nested address belongs
+to its window and token. Never combine it with another opening. Swift
+retirement does not increment the revision. On navigation, prompt, lock
+or teardown, retire the owner and drop the view or supply an empty frame
+at a strictly newer revision. An equal revision leaves labels visible.
+Remount for a new Swift session.
+
+The [owner tests](../../core/Tests/AvenCoreDesktopBridgeTests/DesktopGlanceHeaderTests.swift),
+[view tests](../../platforms/desktop/settings-view/tests/glance/header.rs)
+and paired layouts check editing and promotion, stale actions and
+revocation. This covers committed standalone pages only, with Windows
+limited to the primary window. The address lacks the native security
+glyphs. A blank warning hint cannot distinguish secure from unknown on
+Mac. The Windows profile announcement still lacks its prefix and Edit
+Address lacks its configured shortcut. Editor presentation, placement,
+focus, spacing and transitions remain native and unverified here.

@@ -1,11 +1,11 @@
 # Eidos UI coverage · 2 January 2027
 
-This is a manual count of groups with at least one rendered control in the migration draft through QUI-795. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
+This is a manual count of groups with at least one rendered control in the migration draft through QUI-796. Rendered includes controls inspected in headless Eidos trees. Some have yet to appear in a native window. Each row in the original [Mac](macos.md) and [Windows](windows.md) inventories has equal weight. The inventory includes host behavior and native-only work. The count describes how far the new views reach, without estimating engineering hours, pixels or completeness. Partial work counts once, even when many tickets built or fixed the control. Exclude logic alone, unmounted data models, pre-existing Folio UI and toolkit features without an Aven view. No group is signed off for cutover.
 
 | Inventory | With a control | Without a mapped control |
 | --- | ---: | ---: |
-| Mac | 57 of 209 (27.3%) | 152 |
-| Windows | 54 of 172 (31.4%) | 118 |
+| Mac | 58 of 209 (27.8%) | 151 |
+| Windows | 55 of 172 (32.0%) | 117 |
 
 At `116404ee` the same inventory had 30 Mac and 23 Windows groups. QUI-680 through QUI-683 brought the totals to 34 and 26 at `7dc7a608`. QUI-685 adds Media on Mac and separate Media and Clipboard rows on Windows. QUI-684 extends the existing Library search group. That brought the totals to 35 and 28 at `43f6682e`. QUI-686 adds the active Folios list on each platform. At `69f97690` there were 36 and 29 groups. QUI-688 through QUI-690 add Links and the separately inventoried Windows archive interval and global shortcut controls. At `476af3a9` the totals were 37 and 32. QUI-691 and QUI-692 add profile download and browsing-data controls. At `04fe9be8` the totals were 38 and 34. QUI-693 extends the same pane with search engine settings. At `e05c8513` the count was 39 and 35. QUI-694 adds the five Autofill switches on both desktops. QUI-699 reuses the Profiles page button for three Autofill managers in the same group. QUI-700, QUI-701 and QUI-704 add compact Recent Downloads rows to each platform. QUI-702, QUI-725 and QUI-726 add the [Space disclosure](space-heading.md) on both desktops. Only Mac has a dedicated heading group. The Windows Space menu remains outside this count. At `2f72986d` there were 42 and 37 groups. QUI-729 adds the empty browser search action on both platforms. QUI-730 adds passive and actionable notifications. QUI-731 mounts keyboard shortcut rows for both hosts. QUI-733 adds two Privacy switches on Windows and the Mac fallback. Mac builds using Lorica do not use this group. QUI-737 extends Links. QUI-738 and QUI-739 add Website Profiles rules and host entry on both platforms. QUI-740 adds Traffic Control ordering and default destinations. QUI-747 adds the Diagnostics switch and retry action on each platform.
 
@@ -13,7 +13,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 
 | Rendered component | Mac case IDs | Windows case IDs |
 | --- | --- | --- |
-| [Glance destinations](glance-promotion.md) | `glance-promote` | `glance-promotion` |
+| [Glance header and destinations](glance-promotion.md) | `glance`, `glance-promote` | `glance`, `glance-promotion` |
 | [Find](find-component.md) | `find`, `find-query`, `find-exit` | `find` |
 | [Profile](profile-removal.md) and [provider](provider-removal.md) confirmations and [Reset All](shortcut-reset.md) | `prompt` | `prompt` |
 | [Notifications](notifications.md) | `toast` | `toast` |
@@ -47,7 +47,7 @@ Use the case suffixes below with the platform prefix `mac.` or `win.`. When addi
 ## Limits of the count
 
 - [Workspace navigation](workspace-navigation.md) covers fitting Spaces, the Library rail and card actions. Overflow, press timing, gestures, card editing and live profile access remain open.
-- QUI-795 adds the Glance destination buttons. Page transfer, native window behavior and keyboard delivery are excluded.
+- QUI-795 adds the Glance destination buttons. QUI-796 combines them with the profile and address in one header. Page transfer, native window behavior and keyboard delivery are excluded.
 - Find includes the field, count, arrows and dismissal. The Windows private-window journey remains separate. Two isolated [Mac Chromium runs](../../tools/eidos-find-probe/browser/MacFindBinding.md) checked projected field focus and positive results across two pages. Physical input, screen readers and live Windows page results remain open.
 - The command editor, result rows, frequent sites and provider choices cover parts of several actions. Showing a target does not verify execution. [Recent Tabs](tab-switcher-list.md) is a separate list. Split coverage means selecting a pane through the sidebar. It excludes resizing and arrangement.
 - [Downloads](download-view.md) contributes transfer rows. [Library](library-results.md) covers selected-profile Archived Tabs and its filter. The [shared search field](library-field.md) also filters synthetic Downloads and Media rows. The opt-in Folios list includes New and selection. It excludes the existing editor and file operations. Reading the live clipboard, pasting, preview, file menus, other Library sections and cross-profile behavior remain outside this count.
