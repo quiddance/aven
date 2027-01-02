@@ -182,10 +182,55 @@ final class DesktopWindowTransfer {
         ])
     }
 
+    /// Observations live only for this synchronous send. The host must withdraw admission
+    /// on window, Space, layout or authorization changes, including during a toolbar read.
+    struct SidebarDetails {
+        let window, space: UUID
+        let host: DesktopDynamicPreview.Host
+        var counts = true
+        var newTabHelp = true
+        var macShortcut: ((UUID, UInt64) -> DesktopSidebarBinding.MacNewTabShortcut?)?
+        let admitted: () -> Bool
+
+        fileprivate func matches(_ state: DesktopSidebarState, menu: TabMenu?) -> Bool {
+            guard window == state.windowID, space == state.spaceID else { return false }
+            switch (host, menu?.host) {
+            case (_, nil), (.mac, .macOS), (.windows, .windows): return true
+            default: return false
+            }
+        }
+    }
+
+    /// Sample after the toolbar reader and outside the cached menu-to-editor prefix.
+    /// Omission withdraws the prior display without invalidating the underlying rows.
+    private func appendDetails(
+        _ details: SidebarDetails, state: DesktopSidebarState, token: UUID, to bytes: inout Data
+    ) -> Bool {
+        guard details.admitted() else { return false }
+        let shortcut = details.newTabHelp && details.host == .mac ? details.macShortcut?(token, revision) : nil
+        guard details.admitted(), let owner, owner.spaceAuthentication == nil, !owner.visiting else { return false }
+        let source = DesktopDynamicPreview.Source(state: state, admitted: true, host: details.host)
+        var included = false
+        if details.newTabHelp,
+            let help = sidebar.newTabHelp(source, presentation: token, revision: revision, mac: shortcut)
+        {
+            bytes.append(Data(#","new_tab_help":"#.utf8))
+            bytes.append(help)
+            included = true
+        }
+        if details.counts, let counts = sidebar.essentialCounts(source, presentation: token, revision: revision) {
+            bytes.append(Data(#","counts":"#.utf8))
+            bytes.append(counts)
+            included = true
+        }
+        return included
+    }
+
     func present(
         _ state: DesktopSidebarState, find: Find?, bar: DesktopCommandBar?,
         focusPage: PageFocus? = nil, commandEditor: UUID? = nil, headingIcon: String? = nil,
-        emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, send: (Data) -> Bool
+        emptySearch: EmptySearch? = nil, tabMenu: TabMenu? = nil, sidebarDetails: SidebarDetails? = nil,
+        send: (Data) -> Bool
     ) -> Bool {
         guard start() else { return false }
         retireTabMenu()
@@ -282,6 +327,7 @@ final class DesktopWindowTransfer {
         func deliver() -> Bool {
             stillCurrent() && deliverContent(bytes, send: send)
         }
+        var includedDetails = false
         if let toolbar {
             guard
                 toolbar.present(send: { frame in
@@ -297,13 +343,21 @@ final class DesktopWindowTransfer {
                     }
                     bytes.append(Data(#","toolbar":"#.utf8))
                     bytes.append(frame)
+                    if let sidebarDetails, sidebarDetails.matches(state, menu: tabMenu),
+                        regularSpace(owner, spaceID: state.spaceID) != nil, owner.spaceAuthentication == nil
+                    {
+                        includedDetails = appendDetails(
+                            sidebarDetails, state: state, token: presentation.token, to: &bytes)
+                    }
                     return deliver()
                 })
             else { return false }
         } else if !deliver() {
             return false
         }
-        guard stillCurrent() else { return false }
+        guard !includedDetails || (sidebarDetails?.admitted() == true && owner.spaceAuthentication == nil),
+            stillCurrent()
+        else { return false }
         emptyToken = emptySearch == nil ? nil : presentation.token
         currentSpace = state.spaceID
         currentFind = find

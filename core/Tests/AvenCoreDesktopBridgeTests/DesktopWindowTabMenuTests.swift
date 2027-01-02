@@ -291,15 +291,16 @@ final class DesktopWindowTabMenuTests: XCTestCase {
 }
 
 extension DesktopWindowTabMenuTests {
-    private func beginEditor(_ root: Root, state: DesktopSidebarState, sample: Root.TabMenu, changeIcon: Bool = false)
-        throws -> Data
-    {
+    private func beginEditor(
+        _ root: Root, state: DesktopSidebarState, sample: Root.TabMenu, changeIcon: Bool = false,
+        details: Root.SidebarDetails? = nil
+    ) throws -> Data {
         let find = Root.Find(
             document: 1, generation: 1, queryRevision: 1, count: "1/2", spokenCount: "1 of 2",
             previous: true, next: true, close: true, replacement: "Test")
         var frame = Data()
         XCTAssertTrue(
-            root.present(state, find: find, bar: nil, headingIcon: icon, tabMenu: sample) {
+            root.present(state, find: find, bar: nil, headingIcon: icon, tabMenu: sample, sidebarDetails: details) {
                 frame = $0
                 return true
             })
@@ -329,7 +330,17 @@ extension DesktopWindowTabMenuTests {
                 ? .windows(row: 17, duplicate: true, window: 18, editing: .init(actions: 1, rename: 2))
                 : .macOS(showWindow: true, editing: true)
             let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
-            let previous = try content(beginEditor(root, state: state, sample: sample))
+            let model = try XCTUnwrap(original)
+            let details = Root.SidebarDetails(
+                window: fixture.window, space: state.spaceID, host: windows ? .windows : .mac,
+                macShortcut: { token, revision in
+                    .init(
+                        presentation: token, revision: revision, workspace: model, legacyPosition: { _ in nil },
+                        available: { _ in true }, display: { _ in "⌘T" })
+                }, admitted: { true })
+            let previous = try content(beginEditor(root, state: state, sample: sample, details: details))
+            XCTAssertNotNil(previous["counts"])
+            XCTAssertNotNil(previous["new_tab_help"])
             var frame = Data()
             func show(_ revision: UInt64, failed: Bool = false) -> Bool {
                 root.presentRename(state, rootRevision: revision, failed: failed, current: sample) {
@@ -342,6 +353,8 @@ extension DesktopWindowTabMenuTests {
             XCTAssertFalse(show(2))
             let current = try content(frame)
             XCTAssertNil(current["tab_menu"])
+            XCTAssertNil(current["counts"])
+            XCTAssertNil(current["new_tab_help"])
             XCTAssertEqual(current["sidebar_token"] as? String, previous["sidebar_token"] as? String)
             for field in ["sidebar", "heading"] {
                 XCTAssertEqual(current[field] as? NSDictionary, previous[field] as? NSDictionary)
@@ -561,5 +574,87 @@ extension DesktopWindowTabMenuTests {
             sample.admitted = true
             XCTAssertNil(root.resolveTabIcon(reset, state: state, current: sample))
         }
+    }
+}
+
+extension DesktopWindowTabMenuTests {
+    func testMacObservationCannotRestoreStaleHelpOrRevokedCounts() throws {
+        let (fixture, state, _) = try setupMenu()
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        let model = try XCTUnwrap(fixture.owner.snapshot)
+        for revoke in [false, true] {
+            var admitted = true
+            let details = Root.SidebarDetails(
+                window: fixture.window, space: state.spaceID, host: .mac,
+                macShortcut: { token, revision in
+                    admitted = !revoke
+                    return .init(
+                        presentation: token, revision: revoke ? revision : revision + 1, workspace: model,
+                        legacyPosition: { _ in nil }, available: { _ in true }, display: { _ in "⌘T" })
+                }, admitted: { admitted })
+            var frame = Data()
+            XCTAssertTrue(
+                root.present(state, find: nil, bar: nil, sidebarDetails: details) {
+                    frame = $0
+                    return true
+                })
+            let sent = try content(frame)
+            XCTAssertNil(sent["new_tab_help"])
+            XCTAssertEqual(sent["counts"] != nil, !revoke)
+        }
+    }
+
+    func testSidebarDetailsAreScopedAndIndependentlyWithdrawn() throws {
+        let (fixture, state, _) = try setupMenu(windows: true)
+        var admitted = true
+        let root = Root(owner: fixture.owner, window: fixture.window) { fixture.selection }
+        var details = Root.SidebarDetails(
+            window: fixture.window, space: state.spaceID, host: .windows, admitted: { admitted })
+        var page: UInt64?
+        var previous: String?
+        func show(_ options: Root.SidebarDetails, counts: Bool, help: Bool) throws {
+            var frame = Data()
+            XCTAssertTrue(
+                root.present(state, find: nil, bar: nil, sidebarDetails: options) {
+                    frame = $0
+                    return true
+                })
+            let sent = try content(frame)
+            let token = try XCTUnwrap(sent["sidebar_token"] as? String)
+            XCTAssertNotEqual(previous, token)
+            previous = token
+            let toolbar = try XCTUnwrap(sent["toolbar"] as? NSDictionary)
+            let current = try XCTUnwrap(toolbar["page"] as? UInt64)
+            if let page { XCTAssertEqual(current, page) }
+            page = current
+            for (key, expected) in [("counts", counts), ("new_tab_help", help)] {
+                guard expected else { XCTAssertNil(sent[key]); continue }
+                let nested = try XCTUnwrap(sent[key] as? NSDictionary)
+                XCTAssertEqual(nested["window"] as? String, fixture.window.uuidString)
+                XCTAssertEqual(nested["space"] as? String, state.spaceID.uuidString)
+                XCTAssertEqual(nested["revision"] as? UInt64, root.revision)
+                XCTAssertEqual(nested["presentation"] as? String, token)
+                XCTAssertEqual(nested["style"] as? String, "windows")
+                if key == "new_tab_help" { XCTAssertEqual(nested["accelerator"] as? String, "Ctrl+T") }
+            }
+        }
+        try show(details, counts: true, help: true)
+        details.counts = false
+        try show(details, counts: false, help: true)
+        details.counts = true
+        details.newTabHelp = false
+        try show(details, counts: true, help: false)
+        details.newTabHelp = true
+        admitted = false
+        try show(details, counts: false, help: false)
+        admitted = true
+        let other = Root.SidebarDetails(window: UUID(), space: state.spaceID, host: .windows, admitted: { true })
+        try show(other, counts: false, help: false)
+        XCTAssertFalse(
+            root.present(state, find: nil, bar: nil, sidebarDetails: details) { _ in
+                admitted = false
+                return true
+            })
+        XCTAssertNil(root.pageFocusTarget(state))
     }
 }

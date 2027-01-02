@@ -475,11 +475,61 @@ private func rowMenu(windows: Bool) throws -> Bool {
     return root.clear(send: send)
 }
 
+private func sidebarDetails(_ host: DesktopDynamicPreview.Host) throws -> Bool {
+    let fixture = try ToolbarFixture()
+    guard let inbox = URL(string: "https://mail.google.com/mail/u/0/") else { return false }
+    var mail = AvenTab(url: inbox, title: "Mail", pinned: true)
+    mail.essential = true
+    let owner = fixture.owner
+    try owner.mutate {
+        $0.spaces[0].tabs.insert(mail, at: 0)
+        $0.spaces[0].dynamicEssentials?.badges = true
+    }
+    // Complete one synthetic cache read locally. No service or renderer is connected.
+    let api = owner.integrations
+    _ = try api.perform(["op": "retry", "id": mail.id.uuidString], owner: owner)
+    let job = try api.perform(["op": "poll"], owner: owner)
+    guard let ticket = job.id("ticket") else { return false }
+    let items = ["a", "b"].map {
+        ["title": "Synthetic report", "detail": "Private", "url": inbox.absoluteString + "#inbox/" + $0]
+    }
+    let snapshot: IntegrationData = [
+        "url": job.string("url"), "title": "Inbox", "signedOut": false, "items": items,
+    ]
+    _ = try api.perform(["op": "result", "ticket": ticket.uuidString, "snapshot": snapshot], owner: owner)
+    guard let model = owner.commandSnapshot(in: nil) else { return false }
+    let state = DesktopSidebarState(windowID: fixture.window, spaceID: model.selectedSpaceID)
+    let root = DesktopWindowTransfer(owner: owner, window: fixture.window) { fixture.selection }
+    try FileHandle.standardOutput.write(contentsOf: Data((fixture.window.uuidString + "\n").utf8))
+    for index in 0..<3 {
+        let find = DesktopWindowTransfer.Find(
+            document: 1, generation: 1, queryRevision: 1, count: "1 of 2", spokenCount: "1 of 2",
+            previous: true, next: true, close: true, replacement: index == 0 ? query : nil)
+        let details = DesktopWindowTransfer.SidebarDetails(
+            window: state.windowID, space: state.spaceID, host: host,
+            macShortcut: { token, revision in
+                .init(
+                    presentation: token, revision: revision, workspace: model, legacyPosition: { _ in nil },
+                    available: { _ in true }
+                ) {
+                    $0 == ShortcutBinding("t", modifiers: ShortcutBinding.command) ? "⌘T" : ""
+                }
+            }, admitted: { index != 1 })
+        guard root.present(state, find: find, bar: nil, headingIcon: "\u{F04D}", sidebarDetails: details, send: send)
+        else { return false }
+    }
+    guard let line = readLine(), case .sidebar(.command(.newTab)) = root.resolve(Data(line.utf8), state: state),
+        owner.commandSnapshot(in: nil) == model
+    else { return false }
+    return root.clear(send: send)
+}
+
 private func checkWindows() throws -> Bool {
     try journey(.macOS) && journey(.windows) && combinedWindow() && combinedWindow()
         && toggleHeading() && toggleHeading() && rowMenu(windows: false) && rowMenu(windows: true)
         && emptyBrowser(.macOS) && emptyBrowser(.windows)
         && dismissTwice() && dismissTwice() && editThenDismiss() && editThenDismiss()
+        && sidebarDetails(.mac) && sidebarDetails(.windows)
 }
 
 exit((try? checkWindows()) == true ? 0 : 1)
