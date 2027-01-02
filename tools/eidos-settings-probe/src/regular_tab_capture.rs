@@ -9,15 +9,22 @@ pub extern "C" fn aven_regular_tab_capture_create(
     width: f32,
     state: u32,
 ) -> *mut Ui {
+    let Some(build) = factory(platform, width, state) else {
+        return std::ptr::null_mut();
+    };
+    eidos::create_app(build)
+}
+
+fn factory(platform: u32, width: f32, state: u32) -> Option<impl FnOnce() -> Ui> {
     let platform = match platform {
         1 => Platform::Mac,
         2 => Platform::Windows,
-        _ => return std::ptr::null_mut(),
+        _ => return None,
     };
     if (width != 300. && width != 244.) || state > 2 {
-        return std::ptr::null_mut();
+        return None;
     }
-    eidos::create_app(|| {
+    Some(move || {
         let mut ui = Ui::new("Example", "space.aven.regulartabcapture", width, 37.);
         mount_regular_tab_sample(&mut ui, platform, state == 1, state == 2);
         ui
@@ -40,15 +47,17 @@ mod tests {
                     .into_iter()
                     .enumerate()
                 {
-                    let root = aven_regular_tab_capture_create(platform, width, state as u32);
+                    let state = state as u32;
+                    let build = factory(platform, width, state).unwrap();
+                    let ui = build();
+                    let nodes = ui.inspect();
+                    assert_eq!(nodes.iter().filter(|n| n.label == name).count(), 1);
+                    assert_eq!(nodes.iter().filter(|n| n.text == "Example").count(), 1);
+
+                    let root = aven_regular_tab_capture_create(platform, width, state);
                     assert!(!root.is_null());
-                    // SAFETY: the fresh root belongs to this thread until destroyed below.
-                    unsafe {
-                        let nodes = (*root).inspect();
-                        eidos::eidos_ui_destroy(root);
-                        assert_eq!(nodes.iter().filter(|n| n.label == name).count(), 1);
-                        assert_eq!(nodes.iter().filter(|n| n.text == "Example").count(), 1);
-                    }
+                    // SAFETY: the native handle is fresh and never transferred to a host.
+                    unsafe { eidos::eidos_ui_destroy(root) };
                 }
             }
         }
